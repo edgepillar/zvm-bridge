@@ -164,7 +164,8 @@ type StepStatus struct {
 
 // runSweep continues independent work after an operational error, so receiving
 // trouble does not itself prevent withdrawal reconciliation. Only a complete
-// successful sweep restores health. Cancellation stops further work immediately.
+// successful sweep restores health. Cancellation of the sweep context stops
+// further work immediately.
 func (b *Bridge) runSweep(ctx context.Context, steps []bridgeStep) error {
 	b.mu.Lock()
 	b.sweeping = true
@@ -185,17 +186,19 @@ func (b *Bridge) runSweep(ctx context.Context, steps []bridgeStep) error {
 		if err == nil {
 			err = step.fn(ctx)
 		}
-		// A step that returned nil after its caller canceled is incomplete.
-		if err == nil {
-			err = ctx.Err()
+		// Only the sweep context can stop subsequent steps. A dependency can
+		// return its own timeout or cancellation while the sweep is still live.
+		canceled = ctx.Err()
+		if err == nil && canceled != nil {
+			err = canceled
 		}
 		now := time.Now()
 		result := StepStatus{State: "succeeded", StartedAt: started, FinishedAt: now.UTC().Format(time.RFC3339Nano)}
 		if err != nil {
 			success = false
 			result.State, result.Error = "failed", err.Error()
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				result.State, canceled = "canceled", err
+			if canceled != nil {
+				result.State = "canceled"
 			}
 			b.cfg.Log.Warn(step.name, "err", err)
 		}

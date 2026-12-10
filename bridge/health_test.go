@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -87,6 +88,34 @@ func TestCanceledSweepStopsWorkAndCannotRestoreHealth(t *testing.T) {
 			s := healthSnapshot(b)
 			if !errors.Is(err, context.Canceled) || called || s.Healthy || s.Sweeping || s.Steps["pay_withdrawals"].State != "canceled" || s.Steps["fund_plasma"].State != "not_run" {
 				t.Fatalf("cancellation was accepted as success: err=%v called=%v status=%+v", err, called, s)
+			}
+		})
+	}
+}
+
+func TestStepContextFailureLeavesIndependentSweepWorkRunning(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			b := healthBridge()
+			b.lastOK = time.Now().Add(-time.Minute)
+			previousOK := b.lastOK
+			confirmed := false
+			err := b.runSweep(t.Context(), []bridgeStep{
+				{"receive_deposits", func(context.Context) error {
+					return fmt.Errorf("deposit provider request: %w", cause)
+				}},
+				{"confirm_payouts", func(context.Context) error {
+					confirmed = true
+					return nil
+				}},
+			})
+			if err != nil || !confirmed {
+				t.Fatalf("the live sweep stopped before payout confirmation: confirmed=%t err=%v", confirmed, err)
+			}
+			status := healthSnapshot(b)
+			if status.Healthy || status.Sweeping || !b.lastOK.Equal(previousOK) ||
+				status.Steps["receive_deposits"].State != "failed" || status.Steps["confirm_payouts"].State != "succeeded" {
+				t.Fatalf("the status did not retain both outcomes: %+v", status)
 			}
 		})
 	}

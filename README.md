@@ -30,6 +30,8 @@ publishes at most 50 receives before processing withdrawals. The page cursor
 survives restarts and wraps to revisit earlier pages as the queue changes.
 Deposits below the configured token floor wait while payouts are outstanding.
 `deferredDeposits` counts deposits left for later in the last sweep's window.
+An individual step failure or request timeout marks that sweep unhealthy.
+Independent steps continue until the bridge's sweep context ends.
 
 No node is built in. `withdraw`'s `-l1` and `-eth` default to `NOM_NODE` and
 `ZVM_RPC`; `.env.example` has a local zvm-devnet's.

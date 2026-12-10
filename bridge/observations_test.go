@@ -253,6 +253,51 @@ func observationPayout(t *testing.T, db *sql.DB, id int, state string, at any) {
 	}
 }
 
+func TestStatusCountersRetainAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase string
+		count       uint64
+		observed    bool
+	}{
+		{"measured empty queue", "", 0, true},
+		{"measured outstanding deposit", "unreceived", 1, true},
+		{"missing count", "missing-count", 0, false},
+		{"reader error", "reader-error", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newObservationFixture(t, tc.phase)
+			count := f.b.statusDepositCount(context.Background(), f.b.cfg.Rollup.Vault)
+			if !tc.observed {
+				if count != nil {
+					t.Fatal("an unavailable deposit count was reported as measured")
+				}
+			} else if count == nil || *count != tc.count {
+				t.Fatalf("expected a measured deposit count of %d, got %v", tc.count, count)
+			}
+		})
+	}
+
+	f := newObservationFixture(t, "")
+	ctx := context.Background()
+	if counts := f.b.statusPayoutCounts(ctx); counts == nil || len(counts) != 0 {
+		t.Fatalf("an empty payout queue was not reported as measured: %v", counts)
+	}
+	observationPayout(t, f.b.cfg.DB, 1, "paid", 1)
+	if counts := f.b.statusPayoutCounts(ctx); counts["paid"] != 1 {
+		t.Fatalf("the paid row was not counted: %v", counts)
+	}
+	observationPayout(t, f.b.cfg.DB, 2, "unrecognized", 1)
+	if counts := f.b.statusPayoutCounts(ctx); counts != nil {
+		t.Fatalf("an unrecognized row published partial payout counts: %v", counts)
+	}
+	if err := f.b.cfg.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if counts := f.b.statusPayoutCounts(ctx); counts != nil {
+		t.Fatalf("a closed database published payout counts: %v", counts)
+	}
+}
+
 func TestOperationalObservationsUsePinnedReadsAndPreservePayouts(t *testing.T) {
 	f := newObservationFixture(t, "")
 	now := time.Now().Unix()

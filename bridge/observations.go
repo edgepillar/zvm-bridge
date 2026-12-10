@@ -142,9 +142,7 @@ func (b *Bridge) observeQueue(ctx context.Context, now int64) QueueObservation {
 		if rows.Scan(&state, &n, &first, &last, &invalid) != nil || n <= 0 || len(counts) >= 16 {
 			return out
 		}
-		switch state {
-		case "pending", "published", "intent", "unknown", "legacy_unknown", "disputed", "paid", "failed":
-		default:
+		if !observedPayoutState(state) {
 			out.Reason = "unknown_payout_state"
 			return out
 		}
@@ -169,6 +167,15 @@ func (b *Bridge) observeQueue(ctx context.Context, now int64) QueueObservation {
 		out.OldestAgeSeconds = now - oldest
 	}
 	return out
+}
+
+func observedPayoutState(state string) bool {
+	switch state {
+	case "pending", "published", "intent", "unknown", "legacy_unknown", "disputed", "paid", "failed":
+		return true
+	default:
+		return false
+	}
 }
 
 func observationField[T any](raw json.RawMessage) (T, error) {

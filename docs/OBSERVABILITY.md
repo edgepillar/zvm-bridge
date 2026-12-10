@@ -16,6 +16,11 @@ Errors use fixed reason codes and omit endpoints, credentials and raw replies.
 
 ## Queue age
 
+`GET /status` returns measured counts alongside sweep health. Its
+`unreceivedDeposits` or `payouts` field is null when that read is unavailable.
+A measured empty deposit queue has a count of zero. A measured empty payout
+queue has an empty counts object.
+
 `queue` uses one SQLite read transaction and releases it before any network
 request. It reports counts by persisted payout state, `outstanding`, the oldest
 unpaid `seen_at` as `oldestSeenAt`, and its age in seconds. A paid row is excluded.

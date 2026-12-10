@@ -628,7 +628,7 @@ func ReadWithdrawalAt(ctx context.Context, eth *ethclient.Client, id uint64, blo
 type Status struct {
 	Vault         string            `json:"vault"`
 	VaultBalances map[string]string `json:"vaultBalances"`
-	Unreceived    uint64            `json:"unreceivedDeposits"`
+	Unreceived    *uint64           `json:"unreceivedDeposits"`
 	Received      uint64            `json:"receivedThisRun"`
 	// Deferred counts deposits left for subsequent sweeps in the last
 	// discovery window, including those waiting on the receive budget.
@@ -657,24 +657,14 @@ type Status struct {
 }
 
 func (b *Bridge) Status(ctx context.Context) (*Status, error) {
-	s := &Status{Vault: b.cfg.Vault.Address().String(), VaultBalances: map[string]string{}, Payouts: map[string]int{}}
-	if info, err := b.cfg.L1.AccountInfo(ctx, b.cfg.Vault.Address()); err == nil {
+	vault := b.cfg.Vault.Address()
+	s := &Status{Vault: vault.String(), VaultBalances: map[string]string{}}
+	if info, err := b.cfg.L1.AccountInfo(ctx, vault); err == nil {
 		s.VaultBalances["ZNN"] = info.Balance(znn.ZNN).String()
 		s.VaultBalances["QSR"] = info.Balance(znn.QSR).String()
 	}
-	if list, err := b.cfg.L1.UnreceivedBlocks(ctx, b.cfg.Vault.Address(), 0, 1); err == nil {
-		s.Unreceived = list.Count
-	}
-	rows, err := b.cfg.DB.Query("SELECT status, COUNT(*) FROM payouts GROUP BY status")
-	if err == nil {
-		for rows.Next() {
-			var st string
-			var n int
-			rows.Scan(&st, &n)
-			s.Payouts[st] = n
-		}
-		rows.Close()
-	}
+	s.Unreceived = b.statusDepositCount(ctx, vault)
+	s.Payouts = b.statusPayoutCounts(ctx)
 	for _, v := range []struct {
 		sig string
 		out *string
@@ -694,6 +684,41 @@ func (b *Bridge) Status(ctx context.Context) (*Status, error) {
 	}
 	b.populateHealth(s)
 	return s, nil
+}
+
+func (b *Bridge) statusDepositCount(ctx context.Context, vault znn.Address) *uint64 {
+	ctx, cancel := context.WithTimeout(ctx, observationTimeout)
+	defer cancel()
+	fields, err := observationRPC(ctx, b.cfg.L1.URL(), "ledger.getUnreceivedBlocksByAddress", []any{vault, 0, 1})
+	if err != nil {
+		return nil
+	}
+	count, err := observationField[uint64](fields["count"])
+	if err != nil {
+		return nil
+	}
+	return &count
+}
+
+func (b *Bridge) statusPayoutCounts(ctx context.Context) map[string]int {
+	rows, err := b.cfg.DB.QueryContext(ctx, "SELECT status, COUNT(*) FROM payouts GROUP BY status")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var state string
+		var count int
+		if rows.Scan(&state, &count) != nil || count <= 0 || !observedPayoutState(state) {
+			return nil
+		}
+		counts[state] = count
+	}
+	if rows.Err() != nil || rows.Close() != nil || ctx.Err() != nil {
+		return nil
+	}
+	return counts
 }
 
 func (b *Bridge) populateHealth(s *Status) {
